@@ -12,13 +12,20 @@ import org.springframework.boot.testcontainers.service.connection.ServiceConnect
 import org.springframework.http.MediaType;  // Spring Boot 4.x: import explícito evita ambigüedad con org.junit.jupiter.api.MediaType
 import org.springframework.http.*;
 import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.security.oauth2.jwt.Jwt;
+import org.springframework.security.oauth2.jwt.JwtDecoder;
+import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.testcontainers.containers.PostgreSQLContainer;
 import org.testcontainers.junit.jupiter.Container;
 import org.testcontainers.junit.jupiter.Testcontainers;
 
+import java.util.List;
+import java.util.Map;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 import static org.assertj.core.api.Assertions.*;
+import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.Mockito.when;
 
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT)
 // @AutoConfigureTestRestTemplate   // Spring Boot 4.x: requerido — TestRestTemplate ya no se auto-registra con @SpringBootTest
@@ -39,6 +46,10 @@ class ClienteIntegrationTest {
     @Autowired
     private JdbcTemplate jdbcTemplate;  // para sembrar datos iniciales
 
+    // JwtDecoder mockeado para que el contexto no contacte a Keycloak
+    @MockitoBean
+    private JwtDecoder jwtDecoder;
+
     private static final String BASE    = "/api/v1/cliente-service";
     private static final AtomicBoolean seeded = new AtomicBoolean(false);
     private static Long regionId;   // compartido entre tests (estático)
@@ -46,6 +57,24 @@ class ClienteIntegrationTest {
 
     @BeforeEach
     void seedDatosIniciales() {
+        // Configurar JwtDecoder mock para devolver un JWT con roles ADMIN y USER
+        Jwt jwt = Jwt.withTokenValue("test-token")
+                .header("alg", "RS256")
+                .claim("sub", "admin_user")
+                .claim("preferred_username", "admin_user")
+                .claim("realm_access", Map.of("roles", List.of("ADMIN", "USER")))
+                .build();
+        when(jwtDecoder.decode(anyString())).thenReturn(jwt);
+
+        // Añadir cabecera Authorization a todas las peticiones de TestRestTemplate.
+        // setInterceptors (y no addInterceptors) para que sea idempotente entre tests.
+        restTemplate.getRestTemplate().setInterceptors(List.of(
+                (request, body, execution) -> {
+                    request.getHeaders().add("Authorization", "Bearer test-token");
+                    return execution.execute(request, body);
+                }
+        ));
+
         // Se ejecuta antes de cada test, pero solo siembra datos la primera vez
         if (seeded.compareAndSet(false, true)) {
             jdbcTemplate.execute(
